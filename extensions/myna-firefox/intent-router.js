@@ -14,6 +14,13 @@
       const out = action => this.validate(action)
         ? { version: 1, status: "ready", action }
         : { version: 1, status: "unmatched" };
+      // MYNA_R2_VERIFIED_MENUS
+      const sequence = s.match(/^(?:ouvre|ouvrir) (?:le menu )?(.+?),? puis (?:clique sur|ouvrir|ouvre) (.+)$/);
+      if (sequence) return out({type:"menu_path", menu:sequence[1].trim().replace(/,$/,""), item:sequence[2].trim()});
+      const menu = s.match(/^(?:ouvre|ouvrir) (?:le )?menu (.+)$/);
+      if (menu) return out({type:"click",target:{kind:"label",role:"button",label:menu[1]==="du profil"?"ouvrir le menu du profil":menu[1]}});
+      const row = s.match(/^(?:\d{1,2}\s*·\s*)?(button|link|menuitem)\s*·\s*(.+)$/);
+      if (row) return out({type:"click",target:{kind:"label",role:row[1],label:row[2]}});
       if (/^(?:affiche|montre|liste|enumere|show|list)(?:[- ]moi)? (?:les |des )?(?:liens|boutons|elements|resultats|links|buttons)$/.test(s)) {
         return out({ type: "list" });
       }
@@ -36,12 +43,54 @@
       if (m) return out({ type: "click", target: { kind: "label", role: m[1]==="lien"?"link":m[1]==="bouton"?"button":"any", label: m[2] } });
       m = s.match(/^(?:ouvre|open)(?: le | la | l')?(?:lien |link )(.+)$/);
       if (m) return out({ type: "click", target: { kind: "label", role:"link", label:m[1] } });
+
+      // MYNA_R2_MENU_COMMANDS
+
+      // Intitulés copiés depuis les fiches DOM.
+      m = s.match(/^(button|link)\s*·\s*(.+)$/);
+      if (m) return out({
+        type: "click",
+        target: {
+          kind: "label",
+          role: m[1] === "link" ? "link" : "button",
+          label: m[2]
+        }
+      });
+
+      // Menus et navigation par langage naturel.
+      m = s.match(/^(?:ouvre|ouvrir|affiche|afficher|montre|va dans|aller dans)\s+(?:(?:le|la)\s+)?menu\s+(.+)$/);
+      if (m) {
+        const name = m[1] === "du profil"
+          ? "ouvrir le menu du profil"
+          : m[1];
+        return out({
+          type: "click",
+          target: {
+            kind: "label",
+            role: "button",
+            label: name
+          }
+        });
+      }
+
+      m = s.match(/^(?:va dans|aller dans|accede a)\s+(.+)$/);
+      if (m) return out({
+        type: "click",
+        target: {
+          kind: "label",
+          role: "any",
+          label: m[1]
+        }
+      });
+
       return { version: 1, status:"unmatched" };
     }
     // Stable action contract for a possible future Liquid D1/Mistral decision
     // adapter: a provider may SELECT an approved action, never invent a new op.
     static validate(action) {
       if (!action || Object.getPrototypeOf(action)!==Object.prototype) return false;
+      if (action.type==="menu_path") return Object.keys(action).length===3 &&
+        [action.menu,action.item].every(x=>typeof x==="string" && x.length>=2 && x.length<=100 && !/[<>\\\u0000-\u001f]/.test(x));
       if (action.type==="list") return Object.keys(action).length===1;
       if (action.type==="scroll") return Object.keys(action).length===2 && ["up","down"].includes(action.direction);
       if (!["wait","click","wait_click"].includes(action.type)) return false;
@@ -52,7 +101,7 @@
       if (!t || Object.getPrototypeOf(t)!==Object.prototype) return false;
       if (t.kind==="index") return action.type==="click" && Object.keys(t).length===2 &&
         Number.isInteger(t.index) && t.index>=1 && t.index<=60;
-      return t.kind==="label" && ["any","link","button"].includes(t.role) &&
+      return t.kind==="label" && ["any","link","button","menuitem"].includes(t.role) &&
         Object.keys(t).length===3 && typeof t.label==="string" &&
         t.label.length>=2 && t.label.length<=100 && !/[<>\\\u0000-\u001f]/.test(t.label);
     }

@@ -49,12 +49,29 @@ async function perform(action) {
       status("Action refusée / indisponible : "+(response?.code||"AUCUNE_REPONSE"));
       return;
     }
-    status("Résultat : "+(response.action||"éléments trouvés"));
+    // MYNA_R2_VERIFIED_MENUS
+    const message = {menu_opened:"Menu ouvert (vérifié)",navigation_verified:"Navigation vérifiée",menu_item_dispatched:"Entrée activée — effet non vérifié",click_dispatched:"Clic transmis — effet non vérifié"};
+    status("Résultat : "+(message[response.action]||response.action||"éléments trouvés"));
     if(Array.isArray(response.items)) {
       $("results").replaceChildren();
       for(const item of response.items) {
         const li=document.createElement("li");
-        li.textContent=item.index+" · "+item.role+" · "+item.label;
+        const name=document.createElement("span");
+        name.textContent=item.index+" · "+item.role+" · "+item.label;
+
+        const button=document.createElement("button");
+        button.type="button";
+        button.textContent="Cliquer";
+        button.style.marginLeft="8px";
+
+        button.addEventListener("click",()=>{
+          void perform({
+            type:"click",
+            target:{kind:"index",index:item.index}
+          });
+        });
+
+        li.append(name,button);
         $("results").append(li);
       }
     } else $("results").replaceChildren();
