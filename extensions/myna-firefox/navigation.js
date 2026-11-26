@@ -253,6 +253,7 @@
   }
   browser.runtime.onMessage.addListener(message=>{
     if(!message || message.type!=="myna.nav.execute" || message.version!==1)return false;
+    if(message.context_url!==undefined && message.context_url!==location.href)return Promise.resolve({ok:false,code:"CONTEXT_CHANGED"});
     return Promise.resolve(execute(message.action)).then(result=>{
       // Never return page HTML, form values, passwords, or arbitrary DOM text.
       return result;

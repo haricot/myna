@@ -78,6 +78,7 @@
   }});
   browser.runtime.onMessage.addListener(message=>{
     if(message?.type!=='myna.response-watch.command' || message.version!==1)return false;
+    if(message.context_url!==undefined && message.context_url!==location.href)return Promise.resolve({ok:false,code:"CONTEXT_CHANGED"});
     if(message.op==='start')return Promise.resolve(w.start(message.mode,message.url));
     if(message.op==='cancel')return Promise.resolve(w.cancel());
     if(message.op==='status')return Promise.resolve({ok:true,...w.status()});
