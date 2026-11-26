@@ -13,7 +13,8 @@
     "activeTab",
     "scripting",
     "nativeMessaging",
-    "menus"
+    "menus",
+    "storage"
   ],
   "optional_host_permissions": [
     "https://*/*",
@@ -37,7 +38,13 @@
   },
   "background": {
     "scripts": [
-      "background.js"
+      "background.js",
+      "response-watch-background.js",
+      "sequential-background.js",
+      "response-bridge-background.js"
     ]
-  }
+  },
+  "optional_permissions": [
+    "notifications"
+  ]
 }

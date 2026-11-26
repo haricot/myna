@@ -20,6 +20,8 @@ use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
 const MAX_FRAME: usize = 8 * 1024;
 const ACK_TIMEOUT: Duration = Duration::from_secs(3);
+// MYNA_R3_S2B: bounded release handshake, independent of ASR endpointing.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
 const PREPARE_TIMEOUT: Duration = Duration::from_millis(750);
 const MAX_COMMIT_BYTES: usize = 4096;
 
@@ -46,6 +48,7 @@ pub fn socket_path() -> io::Result<PathBuf> {
 
 enum Outbound {
     Prepare(oneshot::Sender<bool>),
+    Release { token: u64, result: oneshot::Sender<bool> },
     Commit {
         token: u64,
         text: String,
@@ -206,6 +209,13 @@ async fn write_message(output: &mut tokio::net::unix::OwnedWriteHalf, message: V
     output.write_all(b"\n").await
 }
 
+struct PendingRelease {
+    token: u64,
+    session_id: String,
+    result: oneshot::Sender<bool>,
+    deadline: tokio::time::Instant,
+}
+
 struct PendingCommit {
     token: u64,
     session_id: String,
@@ -248,6 +258,7 @@ async fn handle_connection(hub: FirefoxHub, conn: UnixStream) -> io::Result<()> 
     let mut session_id = first.get("session_id").and_then(Value::as_str).map(str::to_owned);
     let mut pending_prepare: Option<oneshot::Sender<bool>> = None;
     let mut pending_commit: Option<PendingCommit> = None;
+    let mut pending_release: Option<PendingRelease> = None;
     let mut sequence: u64 = 0;
     loop {
         tokio::select! {
@@ -260,7 +271,7 @@ async fn handle_connection(hub: FirefoxHub, conn: UnixStream) -> io::Result<()> 
                 if !well_formed || msg.get("protocol").and_then(Value::as_u64) != Some(1) { break; }
                 match msg.get("type").and_then(Value::as_str) {
                     Some("arm") if ready && msg.as_object().is_some_and(|obj| obj.len() == 3)
-                        && pending_commit.is_none() => {
+                        && pending_commit.is_none() && pending_release.is_none() => {
                         // The controller has already fallen back to IBus if
                         // this preparation's waiting receiver timed out.
                         if pending_prepare.as_ref().is_some_and(oneshot::Sender::is_closed) {
@@ -290,6 +301,19 @@ async fn handle_connection(hub: FirefoxHub, conn: UnixStream) -> io::Result<()> 
                         }
                         let _ = answer.send(accepted);
                     }
+                    Some("release-result") if ready && msg.as_object().is_some_and(|obj| obj.len() == 4) => {
+                        let Some(waiting) = pending_release.take() else { break; };
+                        if msg.get("session_id").and_then(Value::as_str) != Some(waiting.session_id.as_str()) { break; }
+                        let Some(retained) = msg.get("retained").and_then(Value::as_bool) else { break; };
+                        if !retained || armed_token != Some(waiting.token) {
+                            hub.invalidate(waiting.token).await;
+                            if armed_token == Some(waiting.token) {
+                                armed_token = None;
+                                session_id = None;
+                            }
+                        }
+                        let _ = waiting.result.send(true);
+                    }
                     Some("commit-result") if msg.as_object().is_some_and(|obj| obj.len() == 5) => {
                         let Some(waiting) = pending_commit.take() else { break; };
                         let ok = msg.get("session_id").and_then(Value::as_str) == Some(waiting.session_id.as_str())
@@ -308,7 +332,7 @@ async fn handle_connection(hub: FirefoxHub, conn: UnixStream) -> io::Result<()> 
                     _ => break,
                 }
             }
-            msg = requests.recv(), if pending_commit.is_none() => {
+            msg = requests.recv(), if pending_commit.is_none() && pending_release.is_none() => {
                 let Some(outbound) = msg else { break; };
                 match outbound {
                     Outbound::Prepare(answer) if ready => {
@@ -316,6 +340,19 @@ async fn handle_connection(hub: FirefoxHub, conn: UnixStream) -> io::Result<()> 
                         write_message(&mut output, json!({"type":"prepare","protocol":1})).await?;
                     }
                     Outbound::Prepare(answer) => { let _ = answer.send(false); }
+                    Outbound::Release { token, result } => {
+                        if !ready || armed_token != Some(token) || session_id.is_none() {
+                            let _ = result.send(false);
+                            continue;
+                        }
+                        let id = session_id.clone().expect("validated above");
+                        // On I/O failure exit through the common revocation path.
+                        if write_message(&mut output, json!({"type":"release", "protocol":1, "session_id":id})).await.is_err() { break; }
+                        pending_release = Some(PendingRelease {
+                            token, session_id: id, result,
+                            deadline: tokio::time::Instant::now() + RELEASE_TIMEOUT,
+                        });
+                    }
                     Outbound::Commit { token, text, result } => {
                         if armed_token != Some(token) || session_id.is_none() {
                             let _ = result.send(false);
@@ -329,6 +366,10 @@ async fn handle_connection(hub: FirefoxHub, conn: UnixStream) -> io::Result<()> 
                         });
                     }
                 }
+            }
+            _ = tokio::time::sleep_until(pending_release.as_ref().map_or_else(tokio::time::Instant::now, |p| p.deadline)), if pending_release.is_some() => {
+                // No acknowledgement: close the connection and revoke the lease.
+                break;
             }
             _ = tokio::time::sleep_until(pending_commit.as_ref().map_or_else(tokio::time::Instant::now, |p| p.deadline)), if pending_commit.is_some() => {
                 break;
@@ -381,8 +422,14 @@ impl Target for FirefoxTarget {
     }
 
     async fn release(self: Box<Self>) {
-        // Keep the browser field armed for the next utterance. A click on the
-        // extension button or document navigation revokes it explicitly.
+        if *self.revoke.borrow() { return; }
+        let (result, answer) = oneshot::channel();
+        let request = Outbound::Release { token: self.token, result };
+        let acknowledged = tokio::time::timeout(RELEASE_TIMEOUT + Duration::from_secs(1), async {
+            if self.send.send(request).await.is_err() { return false; }
+            matches!(answer.await, Ok(true))
+        }).await.unwrap_or(false);
+        if !acknowledged { self.hub.invalidate(self.token).await; }
     }
 }
 
@@ -405,9 +452,8 @@ impl<I: Injector> Injector for FirefoxOrIbusInjector<I> {
         if self.hub.prepare().await {
             if let Some(target) = self.hub.acquire().await { return Ok(Box::new(target)); }
         }
-        // Preserve the manually armed lease if the browser is no longer
-        // foreground (the focus-independent dictation use case).
-        if let Some(target) = self.hub.acquire().await { return Ok(Box::new(target)); }
+        // A manual pin is acknowledged by prepare even out of focus. Never
+        // reuse an old lease when prepare itself failed or timed out.
         self.fallback.acquire().await
     }
     fn capabilities(&self) -> TextInputCapabilities { self.fallback.capabilities() }
@@ -482,6 +528,42 @@ mod tests {
         assert!(commit.await.unwrap().is_ok());
         drop(browser_write);
         task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn utterance_release_clears_auto_and_preserves_manual_lease() {
+        let hub = FirefoxHub::default();
+        let (daemon, browser) = UnixStream::pair().unwrap();
+        let task = tokio::spawn(handle_connection(hub.clone(), daemon));
+        let (read, mut write) = browser.into_split();
+        let mut reader = BufReader::new(read);
+        write.write_all(b"{\"type\":\"ready\",\"protocol\":1}\n").await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if hub.0.lock().await.ready.is_some() { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        let id = "badc0ffe-1234-4321-abcd-000000000000";
+        for retained in [false, true] {
+            let prepare = tokio::spawn({ let hub = hub.clone(); async move { hub.prepare().await } });
+            let mut line = String::new();
+            tokio::time::timeout(Duration::from_secs(1), reader.read_line(&mut line)).await.unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({"type":"prepare","protocol":1}));
+            write.write_all(format!("{{\"type\":\"arm\",\"protocol\":1,\"session_id\":\"{id}\"}}\n").as_bytes()).await.unwrap();
+            write.write_all(b"{\"type\":\"prepare-result\",\"protocol\":1,\"ok\":true}\n").await.unwrap();
+            assert!(prepare.await.unwrap());
+            let target = hub.acquire().await.expect("armed");
+            let release = tokio::spawn(async move { Box::new(target).release().await });
+            line.clear();
+            tokio::time::timeout(Duration::from_secs(1), reader.read_line(&mut line)).await.unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({"type":"release","protocol":1,"session_id":id}));
+            write.write_all(format!("{{\"type\":\"release-result\",\"protocol\":1,\"session_id\":\"{id}\",\"retained\":{retained}}}\n").as_bytes()).await.unwrap();
+            release.await.unwrap();
+            assert_eq!(hub.0.lock().await.armed.is_some(), retained);
+        }
+        drop(write);
+        tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap().unwrap();
     }
 
     #[test]

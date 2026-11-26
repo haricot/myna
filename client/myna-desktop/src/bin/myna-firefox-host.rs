@@ -45,6 +45,12 @@ fn valid_browser_message(value: &Value) -> bool {
         Some("ready") | Some("disarm") => {
             object.len() == 2 && object.get("protocol").and_then(Value::as_u64) == Some(1)
         }
+        // MYNA_R3_S2B: exact, metadata-only acknowledgement.
+        Some("release-result") => {
+            object.len() == 4 && object.get("protocol").and_then(Value::as_u64) == Some(1)
+                && object.get("session_id").is_some_and(session_id)
+                && object.get("retained").and_then(Value::as_bool).is_some()
+        }
         Some("prepare-result") => {
             object.len() == 3 && object.get("protocol").and_then(Value::as_u64) == Some(1)
                 && object.get("ok").and_then(Value::as_bool).is_some()
@@ -70,6 +76,9 @@ fn valid_daemon_message(value: &Value) -> bool {
     match object.get("type").and_then(Value::as_str) {
         Some("prepare") | Some("prepare-cancel") => object.len() == 2
             && object.get("protocol").and_then(Value::as_u64) == Some(1),
+        Some("release") => object.len() == 3
+            && object.get("protocol").and_then(Value::as_u64) == Some(1)
+            && object.get("session_id").is_some_and(session_id),
         Some("commit") => object.len() == 4
             && object.get("session_id").is_some_and(session_id)
             && object.get("sequence").and_then(Value::as_u64).is_some()
@@ -185,6 +194,19 @@ mod tests {
         assert!(!valid_browser_message(&json!({"type":"arm","protocol":1,"session_id":id,"text":"secret"})));
         assert!(!valid_browser_message(&json!({"type":"run","command":"sh"})));
         assert!(!valid_browser_message(&json!({"type":"commit-result","session_id":id,"sequence":0,"ok":true})));
+    }
+
+    #[test]
+    fn utterance_release_is_session_bound_and_metadata_only() {
+        let id = "badc0ffe-1234-4321-abcd-000000000000";
+        assert!(valid_daemon_message(&json!({"type":"release","protocol":1,"session_id":id})));
+        assert!(!valid_daemon_message(&json!({"type":"release","protocol":1,"session_id":id,"text":"x"})));
+        assert!(!valid_daemon_message(&json!({"type":"release","protocol":1,"session_id":"bad"})));
+        for retained in [true, false] {
+            assert!(valid_browser_message(&json!({"type":"release-result","protocol":1,"session_id":id,"retained":retained})));
+        }
+        assert!(!valid_browser_message(&json!({"type":"release-result","protocol":1,"session_id":id,"retained":"true"})));
+        assert!(!valid_browser_message(&json!({"type":"release-result","protocol":1,"session_id":id,"retained":false,"text":"x"})));
     }
 
     #[test]

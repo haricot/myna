@@ -14,6 +14,28 @@
       const out = action => this.validate(action)
         ? { version: 1, status: "ready", action }
         : { version: 1, status: "unmatched" };
+      // MYNA_R3_S4_1: explicit opt-in to local response transfer.
+      if (/^attends? la fin de la reponse,? puis (?:transmets[- ]la|envoie[- ]la) au routeur(?: local)?$/.test(s))
+        return out({type:"sequence",steps:[{type:"wait_transition",from:"stop",to:"voice"},{type:"emit_response"}]});
+      // MYNA_R3_S3_2: deterministic natural language to a bounded plan.
+      if (/^(?:attends?|attendre) que le bouton ['"]?arreter['"]? disparaisse,? puis (?:previens[- ]moi|notifie[- ]moi)$/.test(s))
+        return out({type:"sequence",steps:[{type:"wait_transition",from:"stop",to:"voice"},{type:"notify",event:"response_idle"}]});
+      // MYNA_R3_S3_1 — narrowly scoped response-state watcher.
+      if (/^(?:attends? la fin de la reponse|previens[- ]moi quand la reponse est terminee|notifie[- ]moi quand la reponse est terminee)(?:,? puis (?:previens[- ]moi|notifie[- ]moi))?$/.test(s))
+        return out({type:"response_watch",mode:"notify"});
+      if (/^attends? la fin de la reponse,? puis (?:demarre une conversation vocale|clique sur (?:le bouton )?demarrer une conversation vocale)$/.test(s))
+        return out({type:"response_watch",mode:"click"});
+      // MYNA_R3_S1: deterministic, narrowly scoped natural-language aliases.
+      if (/^(?:va|vais|aller|rends-toi|rendre) (?:dans |aux |a |sur )?(?:les )?parametres (?:d'|de l')utilisation$/.test(s) ||
+          /^(?:affiche|afficher|montre|ouvrir|ouvre) (?:les )?parametres (?:d'|de l')utilisation$/.test(s)) {
+        return out({type:"menu_path",menu:"utilisation",item:"gerer l'utilisation"});
+      }
+      if (/^(?:ouvre|ouvrir|va dans|aller dans) (?:le menu )?(?:du profil|mon profil|le profil|profil)$/.test(s)) {
+        return out({type:"click",target:{kind:"label",role:"button",label:"ouvrir le menu du profil"}});
+      }
+      if (/^(?:ouvre|ouvrir|va dans|aller dans) (?:le menu )?utilisation$/.test(s)) {
+        return out({type:"click",target:{kind:"label",role:"button",label:"utilisation"}});
+      }
       // MYNA_R2_VERIFIED_MENUS
       const sequence = s.match(/^(?:ouvre|ouvrir) (?:le menu )?(.+?),? puis (?:clique sur|ouvrir|ouvre) (.+)$/);
       if (sequence) return out({type:"menu_path", menu:sequence[1].trim().replace(/,$/,""), item:sequence[2].trim()});
@@ -91,6 +113,25 @@
       if (!action || Object.getPrototypeOf(action)!==Object.prototype) return false;
       if (action.type==="menu_path") return Object.keys(action).length===3 &&
         [action.menu,action.item].every(x=>typeof x==="string" && x.length>=2 && x.length<=100 && !/[<>\\\u0000-\u001f]/.test(x));
+      if (action.type==="sequence") {
+const TARGETS=Object.freeze({stop:'Arrêter',voice:'Démarrer une conversation vocale'});
+const OUTPUTS=Object.freeze({response_idle:'Le bouton Arrêter a disparu et le bouton vocal est disponible.'});
+const own=(o,k)=>Object.hasOwn(o,k);
+const exact=(o,keys)=>o && typeof o==='object' && !Array.isArray(o) && Object.keys(o).length===keys.length && keys.every(k=>own(o,k));
+function validStep(s){
+ if(!s || typeof s!=='object')return false;
+ if(s.type==='wait_visible'||s.type==='wait_hidden')return exact(s,['type','target'])&&typeof s.target==='string'&&own(TARGETS,s.target);
+ if(s.type==='wait_transition')return exact(s,['type','from','to'])&&typeof s.from==='string'&&typeof s.to==='string'&&own(TARGETS,s.from)&&own(TARGETS,s.to)&&s.from!==s.to;
+ if(s.type==='emit_response')return exact(s,['type']);
+ if(s.type==='notify')return exact(s,['type','event'])&&typeof s.event==='string'&&own(OUTPUTS,s.event);
+ if(s.type==='click')return exact(s,['type','target'])&&s.target==='voice';
+ return false;
+}
+function validate(action){return exact(action,['type','steps'])&&action.type==='sequence'&&Array.isArray(action.steps)&&action.steps.length>=2&&action.steps.length<=8&&action.steps.every(validStep)&&action.steps[0].type.startsWith('wait_')&&(action.steps.some(s=>s.type==='emit_response')?action.steps.length===2&&action.steps[0].type==='wait_transition'&&action.steps[0].from==='stop'&&action.steps[0].to==='voice'&&action.steps[1].type==='emit_response':action.steps.slice(1).some(s=>s.type==='notify'||s.type==='click'));}
+
+return validate(action);
+      }
+      if (action.type==="response_watch") return Object.keys(action).length===2 && ["notify","click"].includes(action.mode);
       if (action.type==="list") return Object.keys(action).length===1;
       if (action.type==="scroll") return Object.keys(action).length===2 && ["up","down"].includes(action.direction);
       if (!["wait","click","wait_click"].includes(action.type)) return false;

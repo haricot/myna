@@ -37,6 +37,10 @@ $("grant").addEventListener("click",async()=>{
   } catch(err) {status("Autorisation impossible : "+err.message);}
 });
 async function perform(action) {
+  // MYNA_R3_S3_2
+  if(action.type==="sequence") return globalThis.MynaSequentialSidebar.start(action);
+  // MYNA_R3_S3_1
+  if(action.type==="response_watch") return globalThis.MynaResponseWatchSidebar.start(action.mode);
   const tab=await currentTab();
   if(!tab || !await browser.permissions.contains({origins:[patternFor(tab.url)]})) {
     status("Site non autorisé. Cliquez d'abord sur « Autoriser ce site ».");

@@ -4,6 +4,7 @@
   globalThis.__mynaFirefoxAnchorInstalled = true;
 
   let session = null;
+  let lastR3Capture = null;
 
   function safeField(element) {
     if (!element || element.disabled || element.readOnly || !element.isConnected) return false;
@@ -53,6 +54,22 @@
     if (!session.anchor.observe(next, pending)) end();
   }
 
+  // MYNA_R3_S1: expose structural metadata on a refused arm, no text.
+  function r3CaptureDiagnostic() {
+    const el = document.activeElement;
+    const selection = typeof document.getSelection === "function" ? document.getSelection() : null;
+    return {
+      tag: el?.tagName || "unknown",
+      editable: el?.isContentEditable === true,
+      collapsed: selection ? selection.isCollapsed === true :
+        Number.isInteger(el?.selectionStart) && el.selectionStart === el.selectionEnd,
+      selectionInside: !!(el && selection?.anchorNode && el.contains?.(selection.anchorNode)),
+      richAdapter: typeof globalThis.MynaRichAnchor === "function" && typeof globalThis.MynaRichEditingHost === "function",
+      nonEditableCount: el?.querySelectorAll?.('[contenteditable="false"]').length || 0,
+      proseMirror: el?.classList?.contains("ProseMirror") === true
+    };
+  }
+
   function arm(sessionId) {
     end();
     const element = document.activeElement;
@@ -91,8 +108,9 @@
     }
     if (session.rich) {
       if (!session.rich.insert(message.text)) {
+        const reason = session.rich.failureReason || "unspecified";
         end();
-        return { ok: false, error: "rich-anchor-invalidated-or-write-failed" };
+        return { ok: false, error: "rich-anchor-invalidated-or-write-failed:" + reason };
       }
       session.nextSequence++;
       return { ok: true, sequence: message.sequence };
@@ -142,9 +160,25 @@
   // in tabs.sendMessage resolving to undefined in the background script.
   browser.runtime.onMessage.addListener((message) => {
     if (!message || typeof message.type !== "string") return false;
-    if (message.type === "myna.anchor.arm") return Promise.resolve(arm(message.session_id));
+    if (message.type === "myna.anchor.arm") {
+      const result = arm(message.session_id);
+      // MYNA_R3_LINE_PROBE: report even when no rich adapter was constructed.
+      try {
+        const storage = browser.storage?.local;
+        if (storage) Promise.resolve(storage.set({mynaR3Line_arm:{
+          time:new Date().toISOString(), ok:result?.ok === true, ...r3CaptureDiagnostic()
+        }})).catch(()=>{});
+      } catch (_) { /* diagnostics must never alter the response */ }
+      lastR3Capture = null;
+      if (!result?.ok) {
+        try { lastR3Capture = r3CaptureDiagnostic(); } catch (_) { /* metadata is optional */ }
+      }
+      return Promise.resolve(result);
+    }
+    if (message.type === "myna.anchor.diagnostic") return Promise.resolve(lastR3Capture);
     if (message.type === "myna.anchor.stop") {
-      end();
+      // MYNA_R3_S2B: a delayed stop for a previous lease cannot clear this one.
+      if (message.session_id === undefined || session?.id === message.session_id) end();
       return Promise.resolve({ ok: true });
     }
     if (message.type === "myna.anchor.commit") return Promise.resolve(insert(message));
