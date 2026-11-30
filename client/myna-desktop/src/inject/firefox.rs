@@ -5,7 +5,6 @@
 //! No document content is ever requested from Firefox.
 
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +14,7 @@ use futures_util::stream::{self, BoxStream, StreamExt};
 use myna_platform::text_input::{Activation, FocusEvent, InjectError, Injector, Target, TextInputCapabilities};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{unix::OwnedReadHalf, UnixListener, UnixStream};
+use tokio::net::{unix::OwnedReadHalf, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
 const MAX_FRAME: usize = 8 * 1024;
@@ -151,24 +150,12 @@ impl FirefoxHub {
         Some(FirefoxTarget { token: armed.token, hub: self.clone(), send: armed.send.clone(), revoke: receiver })
     }
 
-    /// Bind only when opted in by the daemon. No unlink-on-bind: a conflicting
-    /// socket is never deleted (it might belong to another live process).
+    /// Bind with lifetime locking and conservative stale-socket recovery.
     pub async fn serve(&self, path: PathBuf) -> io::Result<()> {
-        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let metadata = std::fs::symlink_metadata(parent)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink()
-            || metadata.permissions().mode() & 0o077 != 0
-            || metadata.uid() != std::fs::metadata("/proc/self")?.uid()
-        {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied,
-                "Firefox socket requires a private, same-user runtime directory"));
-        }
-        let listener = UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        let _guard = SocketGuard(path);
+        let listener = super::socket_lifecycle::bind(path).await?;
         loop {
-            let (conn, _) = listener.accept().await?;
-            if !conn.peer_cred().is_ok_and(|cred| cred.uid() == metadata.uid()) {
+            let conn = listener.accept().await?;
+            if !conn.peer_cred().is_ok_and(|cred| cred.uid() == listener.uid()) {
                 continue;
             }
             let hub = self.clone();
@@ -180,11 +167,6 @@ impl FirefoxHub {
             });
         }
     }
-}
-
-struct SocketGuard(PathBuf);
-impl Drop for SocketGuard {
-    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
 }
 
 async fn read_message(input: &mut OwnedReadHalf) -> io::Result<Option<Value>> {

@@ -21,7 +21,9 @@ function candidates(doc,win,target){return [...doc.querySelectorAll('button[aria
 function enabled(e){return !e.disabled&&!e.matches(':disabled')&&e.getAttribute('aria-disabled')!=='true';}
 function safeClick(e,doc,win){if(!enabled(e)||doc.visibilityState!=='visible'||!doc.hasFocus()||(e.closest('form')&&e.type!=='button'))return false;const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;if(x<0||y<0||x>=win.innerWidth||y>=win.innerHeight)return false;const hit=doc.elementFromPoint(x,y);return !!hit&&(e===hit||e.contains(hit));}
 function createPlanner({doc,win,now=()=>Date.now(),publish=()=>{},output,captureResponse,emitResponse,responseState,stableMs=750,maxMs=900000}){
- let job=null,observer=null,timer=null,last={state:'idle',index:0,total:0};
+ let job=null,observer=null,timer=null,last={state:'idle',index:0,total:0},ownerUrl=win.location.href;
+ function resetForPage(){if(ownerUrl===win.location.href)return;if(job)finish('page_changed');ownerUrl=win.location.href;last={state:'idle',index:0,total:0};}
+ function scopedStatus(){resetForPage();return {...last,active:!!job,stage:detail().stage,context_url:ownerUrl};}
  function detail(){const stop=candidates(doc,win,'stop'),voice=candidates(doc,win,'voice');return {stopRaw:[...doc.querySelectorAll('button[aria-label]')].filter(e=>e.getAttribute('aria-label')===TARGETS.stop).length,voiceRaw:[...doc.querySelectorAll('button[aria-label]')].filter(e=>e.getAttribute('aria-label')===TARGETS.voice).length,stopVisible:stop.length,voiceVisible:voice.length,voiceEnabled:voice.length===1&&enabled(voice[0]),seenStop:!!job?.seen,captured:!!job?.context,stage:!job?last.state:job.pending?'output_pending':job.steps[job.index]?.type==='emit_response'?'ready_to_emit':job.captureError?'capture_retry':job.seen?(job.since===null?(responseState&&job.steps.some(s=>s.type==='emit_response')?'waiting_response_ready':'waiting_voice'):(responseState&&job.steps.some(s=>s.type==='emit_response')?'stabilizing_response':'stabilizing_voice')):(responseState&&job.steps.some(s=>s.type==='emit_response')?'waiting_generation':'waiting_stop'),captureError:job?.captureError||null};}
  function responseObservation(){
   const stop=candidates(doc,win,'stop'),voice=candidates(doc,win,'voice');
@@ -74,10 +76,10 @@ function createPlanner({doc,win,now=()=>Date.now(),publish=()=>{},output,capture
   if(job.since===null||job.candidate!==candidate){job.since=now();job.candidate=candidate;return;}
   if(now()-job.since>=stableMs)advance();
  }
- function start(action,url){if(job)return {ok:false,code:'PLAN_ALREADY_RUNNING'};if(!validate(action)||win.location.origin!=='https://chatgpt.com'||url!==win.location.href)return {ok:false,code:'INVALID_PLAN_OR_PAGE'};
+ function start(action,url){resetForPage();if(job)return {ok:false,code:'PLAN_ALREADY_RUNNING'};if(!validate(action)||win.location.origin!=='https://chatgpt.com'||url!==win.location.href)return {ok:false,code:'INVALID_PLAN_OR_PAGE'};
   job={steps:JSON.parse(JSON.stringify(action.steps)),index:0,url,deadline:now()+maxMs,seen:false,since:null,candidate:null,pending:false};
   observer=new win.MutationObserver(check);observer.observe(doc.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['aria-label','aria-disabled','disabled','hidden','inert','aria-hidden','class','style','data-d-streaming-reveal','data-response-starting','data-turn-key','data-response-body']});timer=win.setInterval(check,250);report('running');check();return {ok:true,...last};}
- return {start,check,status:()=>({...last}),detail,idleGuard,cancel:()=>{if(job)finish('cancelled');return {ok:true,...last};},pagehide:()=>{if(job)finish('page_changed');}};
+ return {start,check,status:()=>({...last}),scopedStatus,detail,idleGuard,cancel:()=>{if(job)finish('cancelled');return {ok:true,...last};},pagehide:()=>{if(job)finish('page_changed');}};
 }
 const api={validate,responsePlan,responseExtractPlan,createPlanner,OUTPUTS};if(typeof module==='object'&&module.exports)module.exports=api;else root.MynaSequentialPlan=api;
 })(globalThis);

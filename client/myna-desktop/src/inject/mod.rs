@@ -14,3 +14,5 @@ pub mod firefox;
 pub mod ibus;
 pub mod lazy;
 pub mod mock;
+
+mod socket_lifecycle;

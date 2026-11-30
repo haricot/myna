@@ -5,7 +5,6 @@
 //! broadcast to observers. Neither AT-SPI nor keyboard simulation is used.
 
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +14,7 @@ use futures_util::stream::{self, BoxStream, StreamExt};
 use myna_platform::text_input::{Activation, FocusEvent, InjectError, Injector, Target, TextInputCapabilities};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{unix::OwnedReadHalf, unix::OwnedWriteHalf, UnixListener, UnixStream};
+use tokio::net::{unix::OwnedReadHalf, unix::OwnedWriteHalf, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
 const PROTOCOL: u64 = 1;
@@ -96,23 +95,14 @@ impl EguiHub {
         Some(EguiTarget { token: armed.token, hub: self.clone(), send: armed.send.clone(), revoke: rx })
     }
 
-    /// Never remove a preexisting socket. Its owner might be a live daemon.
+    /// Bind with lifetime locking and conservative stale-socket recovery.
     pub async fn serve(&self, path: PathBuf) -> io::Result<()> {
-        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let metadata = std::fs::symlink_metadata(parent)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink()
-            || metadata.permissions().mode() & 0o077 != 0 {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "egui socket needs a private runtime directory"));
-        }
-        let owner_uid = metadata.uid();
-        let listener = UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        let _guard = SocketGuard(path);
+        let listener = super::socket_lifecycle::bind(path).await?;
         loop {
-            let (conn, _) = listener.accept().await?;
-            // Same-user clients only. This is not a privilege boundary
-            // against arbitrary code already running under that same UID.
-            if conn.peer_cred()?.uid() != owner_uid { continue; }
+            let conn = listener.accept().await?;
+            if !conn.peer_cred().is_ok_and(|cred| cred.uid() == listener.uid()) {
+                continue;
+            }
             let hub = self.clone();
             tokio::spawn(async move {
                 // Never log a transcript, request frame or token.
@@ -120,11 +110,6 @@ impl EguiHub {
             });
         }
     }
-}
-
-struct SocketGuard(PathBuf);
-impl Drop for SocketGuard {
-    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
 }
 
 async fn read_frame(reader: &mut OwnedReadHalf) -> io::Result<Option<Value>> {
