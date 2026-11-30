@@ -110,11 +110,25 @@ impl FirefoxHub {
     /// Only a connected and permissioned browser can provide an anchor.
     /// Failure or timeout leaves Myna's existing IBus path intact.
     async fn prepare(&self) -> bool {
+        let started = std::time::Instant::now();
         let sender = { self.0.lock().await.ready.as_ref().map(|ready| ready.send.clone()) };
-        let Some(sender) = sender else { return false; };
+        let Some(sender) = sender else {
+            myna_core::info_log!("inject", "MYNA_ANCHOR_PREPARE=NO_READY_BROWSER");
+            return false;
+        };
         let (result, answer) = oneshot::channel();
-        if sender.send(Outbound::Prepare(result)).await.is_err() { return false; }
-        matches!(tokio::time::timeout(PREPARE_TIMEOUT, answer).await, Ok(Ok(true)))
+        if sender.send(Outbound::Prepare(result)).await.is_err() {
+            myna_core::info_log!("inject", "MYNA_ANCHOR_PREPARE=CHANNEL_CLOSED");
+            return false;
+        }
+        let (accepted, reason) = match tokio::time::timeout(PREPARE_TIMEOUT, answer).await {
+            Ok(Ok(true)) => (true, "OK"),
+            Ok(Ok(false)) => (false, "REFUSED"),
+            Ok(Err(_)) => (false, "REPLY_CHANNEL_CLOSED"),
+            Err(_) => (false, "TIMEOUT"),
+        };
+        myna_core::info_log!("inject", "MYNA_ANCHOR_PREPARE={reason} elapsed_ms={}", started.elapsed().as_millis());
+        accepted
     }
 
     async fn register(&self, send: mpsc::Sender<Outbound>) -> (u64, watch::Receiver<bool>) {
@@ -411,6 +425,7 @@ impl Target for FirefoxTarget {
             if self.send.send(request).await.is_err() { return false; }
             matches!(answer.await, Ok(true))
         }).await.unwrap_or(false);
+        myna_core::info_log!("inject", "MYNA_ANCHOR_RELEASE={}", if acknowledged { "ACK" } else { "FAILED" });
         if !acknowledged { self.hub.invalidate(self.token).await; }
     }
 }
@@ -432,11 +447,17 @@ impl<I: Injector> Injector for FirefoxOrIbusInjector<I> {
         // A new GNOME activation renews the Firefox anchor at the caret's
         // *current* location when Firefox is foreground and authorized.
         if self.hub.prepare().await {
-            if let Some(target) = self.hub.acquire().await { return Ok(Box::new(target)); }
+            if let Some(target) = self.hub.acquire().await {
+                myna_core::info_log!("inject", "MYNA_INJECTION_ROUTE=FIREFOX");
+                return Ok(Box::new(target));
+            }
+            myna_core::info_log!("inject", "MYNA_ANCHOR_ACQUIRE=NO_LEASE_AFTER_PREPARE");
         }
         // A manual pin is acknowledged by prepare even out of focus. Never
         // reuse an old lease when prepare itself failed or timed out.
-        self.fallback.acquire().await
+        let result = self.fallback.acquire().await;
+        myna_core::info_log!("inject", "MYNA_INJECTION_ROUTE={}", if result.is_ok() { "IBUS" } else { "IBUS_REFUSED" });
+        result
     }
     fn capabilities(&self) -> TextInputCapabilities { self.fallback.capabilities() }
     fn activation(&self) -> Activation { self.fallback.activation() }

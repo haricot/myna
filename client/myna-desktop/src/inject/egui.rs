@@ -283,7 +283,10 @@ impl<I> EguiOrInjector<I> {
 #[async_trait]
 impl<I: Injector> Injector for EguiOrInjector<I> {
     async fn acquire(&mut self) -> Result<Box<dyn Target>, InjectError> {
-        if let Some(target) = self.hub.acquire().await { return Ok(Box::new(target)); }
+        if let Some(target) = self.hub.acquire().await {
+            myna_core::info_log!("inject", "MYNA_INJECTION_ROUTE=EGUI");
+            return Ok(Box::new(target));
+        }
         self.fallback.acquire().await
     }
     fn capabilities(&self) -> TextInputCapabilities { self.fallback.capabilities() }
