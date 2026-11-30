@@ -111,11 +111,7 @@ fn relay() -> io::Result<()> {
     let reader = thread::spawn(move || -> io::Result<()> {
         let stdin = io::stdin();
         let mut stdin = stdin.lock();
-        loop {
-            let raw = match decode_message(&mut stdin, MAX_BROWSER_FRAME) {
-                Ok(raw) => raw,
-                Err(_) => break,
-            };
+        while let Ok(raw) = decode_message(&mut stdin, MAX_BROWSER_FRAME) {
             let value: Value = serde_json::from_str(&raw).map_err(io::Error::other)?;
             if !valid_browser_message(&value) {
                 break;
