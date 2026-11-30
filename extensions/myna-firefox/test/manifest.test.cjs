@@ -14,3 +14,12 @@ test("the user can assign a focus-preserving arm shortcut", () => {
   assert.ok(manifest.commands._execute_action);
   assert.equal(manifest.commands._execute_action.suggested_key, undefined);
 });
+
+ test("S1B r1 has a visible static build marker consistent with manifest", () => {
+  const html = require("node:fs").readFileSync(require.resolve("../sidebar.html"), "utf8");
+  assert.equal(manifest.version,"0.1.1");
+  assert.match(manifest.sidebar_action.default_title,/S1B r1/);
+  assert.match(html,/data-build="S1B-r1"/);
+  assert.ok(html.includes("Myna · S1B r1 · "+manifest.version));
+  assert.match(html,/<script src="notification-settings-sidebar\.js"><\/script>/);
+ });
