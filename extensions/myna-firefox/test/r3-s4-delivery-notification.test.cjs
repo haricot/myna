@@ -4,9 +4,9 @@ const url='https://chatgpt.com/g/g-p-0123456789abcdef0123456789abcdef-mistralrs/
 const sender={id:'x',frameId:0,url,tab:{id:3,url}};
 const event={type:'response_completed',version:1,conversation:new URL(url).pathname,event_id:'a'.repeat(64),question:'SECRET QUESTION',answer:'SECRET ANSWER 😀'};
 const m={type:'myna.response.bridge',version:1,event};
-function harness({ack={ok:true,duplicate:false},allowed=true,reject=false,nativeReject=false,containsReject=false,hold=false}={}){
+function harness({ack={ok:true,duplicate:false},allowed=true,reject=false,nativeReject=false,containsReject=false,hold=false,speechReject=false,speechStatus='accepted'}={}){
  const listeners=[],calls=[],native=[],permission=[];let release;
- const browser={runtime:{id:'x',getURL:()=> 'moz-extension://test/sidebar.html',onMessage:{addListener:f=>listeners.push(f)},sendNativeMessage:async(...a)=>{native.push(a);if(nativeReject)throw Error('offline');if(hold)return new Promise(r=>release=r);return ack;}},permissions:{contains:async p=>{permission.push(p);if(containsReject)throw Error('unavailable');return allowed;}},notifications:{create:async(...a)=>{calls.push(a);if(reject)throw Error('denied');return a[0];}}};
+ const browser={runtime:{id:'x',getURL:()=> 'moz-extension://test/sidebar.html',onMessage:{addListener:f=>listeners.push(f)},sendNativeMessage:async(...a)=>{native.push(a);if(a[0]==='myna.speech_adapter'){if(speechReject)throw Error('offline');return {status:speechStatus};}if(nativeReject)throw Error('offline');if(hold)return new Promise(r=>release=r);return ack;}},permissions:{contains:async p=>{permission.push(p);if(containsReject)throw Error('unavailable');return allowed;}},notifications:{create:async(...a)=>{calls.push(a);if(reject)throw Error('denied');return a[0];}}};
  vm.runInNewContext(source,{browser,URL,TextEncoder,setTimeout,clearTimeout});return {listeners,calls,native,permission,release:r=>release(r),send:()=>listeners[0](m,sender)};
 }
 test('notify once only after positive acknowledgement, metadata only',async()=>{const h=harness({hold:true});const p=h.send();assert.equal(h.calls.length,0);h.release({ok:true,duplicate:false});const r=await p;assert.equal(r.notification,'submitted');assert.equal(r.ok,true);assert.equal(h.calls.length,1);const [id,n]=h.calls[0];assert.equal(id,'myna-delivery-'+event.event_id);assert.match(n.message,/mistralrs · 15 caractères/);assert.doesNotMatch(JSON.stringify(n),/SECRET|0123456789abcdef/);});
@@ -30,4 +30,18 @@ test('sidebar permission prompt only on a user click; existing granted permissio
  assert.equal(btn.hidden,false);assert.equal(btn.disabled,false);assert.equal(requests,0);assert.match(status.textContent,/non autorisées/);
  await btn.listeners.click();await new Promise(r=>setImmediate(r));assert.equal(requests,1);assert.equal(btn.hidden,true);assert.match(status.textContent,/autorisées/);
  granted=false;permissionEvents[1]();await new Promise(r=>setImmediate(r));assert.equal(btn.hidden,false);assert.equal(requests,1);
+});
+
+test('S1A speech only on fresh admission, fixed title and opaque ID',async()=>{
+ const h=harness();const r=await h.send();assert.equal(r.speech,'accepted');assert.equal(h.native.length,2);
+ assert.equal(h.native[1][0],'myna.speech_adapter');
+ assert.deepEqual(JSON.parse(JSON.stringify(h.native[1][1])),{version:1,type:'delivery_title',event_id:event.event_id,title:'Myna — Nouvelle réponse disponible'});
+ for(const opts of [{ack:{ok:true,duplicate:true}},{ack:{ok:true}},{ack:{ok:false,code:'QUEUE_FULL'}},{nativeReject:true}]){
+  const n=harness(opts);await n.send();assert.equal(n.native.filter(x=>x[0]==='myna.speech_adapter').length,0);
+ }
+});
+test('S1A speech failure never changes admission or visual notification',async()=>{
+ for(const opts of [{speechReject:true},{speechStatus:'unknown'},{speechStatus:'duplicate'},{speechStatus:'rejected'}]){
+  const h=harness(opts);const r=await h.send();assert.equal(r.ok,true);assert.equal(r.notification,'submitted');assert.equal(r.speech,opts.speechReject?'unavailable':opts.speechStatus);
+ }
 });

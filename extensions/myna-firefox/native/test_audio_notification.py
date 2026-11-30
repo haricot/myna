@@ -21,7 +21,7 @@ class AudioTests(unittest.TestCase):
     self.assertEqual([x for x in lines if x.startswith('MYNA_AUDIO_PLAY=PASS')],['MYNA_AUDIO_PLAY=PASS '+'a'*12,'MYNA_AUDIO_PLAY=PASS '+'b'*12]);self.assertEqual(lines.count('MYNA_AUDIO_DRY_RUN='+audio.TITLE),2)
    finally:p.send_signal(signal.SIGINT);p.wait(timeout=5);p.stdout.close()
    self.assertFalse(pathlib.Path(td,'myna-audio-notifier.sock').exists())
- def test_native_fresh_only_and_optional(self):
+ def test_native_never_offers_legacy_audio(self):
   with tempfile.TemporaryDirectory() as td:
    env={**os.environ,'XDG_RUNTIME_DIR':td};p=subprocess.Popen([sys.executable,str(HOST),'--listen'],env=env,stdout=subprocess.PIPE,text=True)
    try:
@@ -35,7 +35,8 @@ class AudioTests(unittest.TestCase):
      self.assertTrue(call(a)['duplicate']);self.assertTrue(call({'op':'queue_list','version':1})['ok']);self.assertFalse(call({**b,'answer':'invalid'})['ok'])
      with self.assertRaises(socket.timeout):s.recv(4096)
      for v in [b,c]:
-      self.assertEqual(call(v),{'ok':True,'duplicate':False});self.assertEqual(json.loads(s.recv(4096)),job(v['event_id']))
+      self.assertEqual(call(v),{'ok':True,'duplicate':False})
+     with self.assertRaises(socket.timeout):s.recv(4096)
      self.assertEqual(call({'op':'queue_list','version':1})['count'],3)
    finally:p.send_signal(signal.SIGTERM);p.wait(timeout=5);p.stdout.close()
 if __name__=='__main__':unittest.main(verbosity=2)

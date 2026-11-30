@@ -49,25 +49,15 @@ def forward(v):
     if isinstance(v,dict) and type(v.get('version')) is int and v=={'op':'queue_list','version':1}:return rpc(v)
     if not validate(v):return err('INVALID_EVENT')
     r=rpc(v)
-    return {'ok':True,'duplicate':r.get('duplicate') is True} if r.get('ok') is True else err(r.get('code','ROUTER_REJECTED'))
+    if r.get('ok') is not True:return err(r.get('code','ROUTER_REJECTED'))
+    return {'ok':True,'duplicate':r['duplicate']} if type(r.get('duplicate')) is bool else {'ok':True}
 def native():
     v=None
     try:v=read(sys.stdin.buffer);r=forward(v)
     except (ValueError,TypeError,UnicodeError,KeyError):r=err('INVALID_EVENT')
-    # Optional audio sidecar: only a newly admitted event, never queue reads or duplicates.
-    if isinstance(v,dict) and v.get('type')=='response_completed' and r.get('ok') is True and r.get('duplicate') is False:
-        offer_audio(v['event_id'])
+    # S1A: speech is offered by the extension only after an explicit fresh ACK.
     write(sys.stdout.buffer,r)
 
-def offer_audio(event_id):
-    try:
-        p=private_path().with_name('myna-audio-notifier.sock');m=p.lstat()
-        if not stat.S_ISSOCK(m.st_mode) or m.st_uid!=os.getuid() or m.st_mode&0o077:return
-        with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as s:
-            s.setblocking(False)
-            s.sendto(compact({'version':1,'type':'delivery_title','event_id':event_id,'title':'Myna — Nouvelle réponse disponible'}),str(p))
-    except FileNotFoundError:pass # audio disabled
-    except (OSError,ValueError,KeyError):print('MYNA_AUDIO_ENQUEUE=UNAVAILABLE',file=sys.stderr)
 class ResponseQueue:
     def __init__(self,limit=QUEUE_LIMIT,byte_limit=BYTE_LIMIT):
         self.limit=limit;self.byte_limit=byte_limit;self.items=collections.OrderedDict();self.seen=collections.OrderedDict();self.bytes=0;self.seq=0;self.lock=threading.Lock()

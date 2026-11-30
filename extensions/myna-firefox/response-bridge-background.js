@@ -5,6 +5,17 @@
   const match=/^\/g\/g-p-[0-9a-f]{32}-([a-z0-9-]{1,80})\/c\/[A-Za-z0-9_-]+$/i.exec(path);
   return match?match[1].replace(/-+/g,' '):'ChatGPT';
  }
+ async function speak(event){
+  if(!/^[a-f0-9]{64}$/.test(event.event_id||''))return 'invalid_metadata';
+  let timer;
+  try{
+   const r=await Promise.race([
+    browser.runtime.sendNativeMessage('myna.speech_adapter',{version:1,type:'delivery_title',event_id:event.event_id,title:'Myna — Nouvelle réponse disponible'}),
+    new Promise(resolve=>{timer=setTimeout(()=>resolve({status:'unknown'}),2500);})
+   ]);
+   return ['accepted','duplicate','rejected','unavailable','unknown'].includes(r?.status)?r.status:'unknown';
+  }catch(_){return 'unavailable';}finally{clearTimeout(timer);}
+ }
  async function notify(event){
   if(!/^[a-f0-9]{64}$/.test(event.event_id||'')||typeof event.answer!=='string')return 'invalid_metadata';
   let timer,expired=false;
@@ -23,8 +34,8 @@
    if(r?.ok!==true)return {ok:false,code:typeof r?.code==='string'&&/^[A-Z_]{1,60}$/.test(r.code)?r.code:'BRIDGE_REJECTED'};
    if(r.duplicate===true)return {ok:true,duplicate:true,notification:'duplicate'};
    if(r.duplicate!==false)return {ok:true,duplicate:false,notification:'unconfirmed'};
-   let notification='failed';try{notification=await notify(m.event);}catch(_){}
-   return {ok:true,duplicate:false,notification};
+   const [notification,speech]=await Promise.all([notify(m.event),speak(m.event)]);
+   return {ok:true,duplicate:false,notification,speech};
   }).catch(()=>({ok:false,code:'NATIVE_BRIDGE_UNAVAILABLE'}));
  });
 })();
