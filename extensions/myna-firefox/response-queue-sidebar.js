@@ -10,21 +10,6 @@ function view(r,c){
 if(typeof module==='object'&&module.exports){module.exports={view};return;}
 const ctx=root.MynaSidebarContext,panel=document.createElement('section'),h=document.createElement('h3'),status=document.createElement('p'),items=document.createElement('ul'),button=document.createElement('button');
 h.textContent='R3/S4.1B — File locale';status.setAttribute('role','status');button.type='button';button.textContent='Actualiser la file';panel.append(h,status,items,button);document.body.append(panel);let ticket=0,busy=false;
-// Reuse existing optional notifications permission; permission prompts only on click.
-const deliveryPermission=document.createElement('button'),deliveryState=document.createElement('p');
-deliveryPermission.type='button';deliveryPermission.textContent='Autoriser les notifications de réception';deliveryPermission.disabled=true;
-deliveryState.setAttribute('role','status');deliveryState.textContent='Notifications de réception : vérification…';panel.append(deliveryPermission,deliveryState);
-let permissionTicket=0,requesting=false;
-async function refreshDeliveryPermission(){
- const t=++permissionTicket;
- try{const allowed=await browser.permissions.contains({permissions:['notifications']});if(t!==permissionTicket)return;
-  deliveryPermission.hidden=allowed;deliveryPermission.disabled=requesting;
-  deliveryState.textContent=allowed?'Notifications de réception : autorisées (nouvelles réponses uniquement).':'Notifications de réception : non autorisées. La file reste fonctionnelle.';
- }catch(_){if(t===permissionTicket){deliveryPermission.hidden=false;deliveryPermission.disabled=requesting;deliveryState.textContent='Notifications de réception : permission indisponible.';}}
-}
-deliveryPermission.addEventListener('click',async()=>{if(requesting)return;requesting=true;deliveryPermission.disabled=true;try{await browser.permissions.request({permissions:['notifications']});}catch(_){}finally{requesting=false;void refreshDeliveryPermission();}});
-browser.permissions.onAdded.addListener(()=>void refreshDeliveryPermission());browser.permissions.onRemoved.addListener(()=>void refreshDeliveryPermission());void refreshDeliveryPermission();
-
 async function refresh(c=ctx.get(),force=false){
  panel.hidden=!c||c.origin!=='https://chatgpt.com';if(panel.hidden||c.loading)return;
  if(busy&&!force)return;busy=true;const t=++ticket;

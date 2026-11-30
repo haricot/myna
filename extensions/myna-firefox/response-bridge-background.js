@@ -1,5 +1,19 @@
 /* Dedicated native host; existing dictation native connection remains untouched. */
 (()=>{'use strict';
+ const VISUAL='myna.delivery.visual', SPEECH='myna.delivery.speech';
+ async function settings(){
+  let timer;
+  try{
+   const stored=await Promise.race([
+    browser.storage.local.get([VISUAL,SPEECH]),
+    new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('storage timeout')),1000);})
+   ]);
+   if(!stored||typeof stored!=='object')return null;
+   // Missing keys preserve S1A; malformed stored values never enable output.
+   return {visual:!Object.hasOwn(stored,VISUAL)||stored[VISUAL]===true,
+    speech:!Object.hasOwn(stored,SPEECH)||stored[SPEECH]===true};
+  }catch(_){return null;}finally{clearTimeout(timer);}
+ }
  // Only metadata from the acknowledged event; never expose question or answer text.
  function projectLabel(path){
   const match=/^\/g\/g-p-[0-9a-f]{32}-([a-z0-9-]{1,80})\/c\/[A-Za-z0-9_-]+$/i.exec(path);
@@ -34,7 +48,13 @@
    if(r?.ok!==true)return {ok:false,code:typeof r?.code==='string'&&/^[A-Z_]{1,60}$/.test(r.code)?r.code:'BRIDGE_REJECTED'};
    if(r.duplicate===true)return {ok:true,duplicate:true,notification:'duplicate'};
    if(r.duplicate!==false)return {ok:true,duplicate:false,notification:'unconfirmed'};
-   const [notification,speech]=await Promise.all([notify(m.event),speak(m.event)]);
+   if(!/^[a-f0-9]{64}$/.test(m.event.event_id||''))return {ok:true,duplicate:false,notification:'invalid_metadata',speech:'invalid_metadata'};
+   const config=await settings();
+   if(!config)return {ok:true,duplicate:false,notification:'settings_unavailable',speech:'settings_unavailable'};
+   const [notification,speech]=await Promise.all([
+    config.visual?notify(m.event):'disabled',
+    config.speech?speak(m.event):'disabled'
+   ]);
    return {ok:true,duplicate:false,notification,speech};
   }).catch(()=>({ok:false,code:'NATIVE_BRIDGE_UNAVAILABLE'}));
  });
