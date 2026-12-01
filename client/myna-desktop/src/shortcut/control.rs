@@ -10,6 +10,7 @@
 //! still tells the text input backend the activation continues
 //! ([`ControlTrigger::hear`]).
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -250,7 +251,15 @@ pub async fn listen(path: PathBuf, poke: Poke) {
 /// otherwise fail with EADDRINUSE).
 fn bind(path: &Path) -> std::io::Result<UnixListener> {
     let _ = std::fs::remove_file(path);
-    UnixListener::bind(path)
+    let listener = UnixListener::bind(path)?;
+    // The control socket is an activation capability, not a health endpoint.
+    // Do not change the process-global umask of the multithreaded daemon.
+    if let Err(err) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        drop(listener);
+        let _ = std::fs::remove_file(path);
+        return Err(err);
+    }
+    Ok(listener)
 }
 
 /// Removes the socket file when the listener goes.
@@ -298,6 +307,14 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("the control socket never came up");
+    }
+
+    #[tokio::test]
+    async fn control_socket_is_private_after_bind() {
+        let path = std::env::temp_dir().join(format!("myna-ctl-private-{}.sock", std::process::id()));
+        let _listener = bind(&path).unwrap();
+        let _cleanup = Socket(path.clone());
+        assert_eq!(std::fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[tokio::test]
